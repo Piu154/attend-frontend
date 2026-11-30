@@ -1,21 +1,20 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useLocation, useParams } from 'react-router-dom';
-import { Check, CheckCheck, Clock, HandHelping, Loader2, QrCode, XCircle } from 'lucide-react';
+import { BellRing, Check, CheckCheck, Clock, HandHelping, Loader2, QrCode, Star, XCircle } from 'lucide-react';
 import { api } from '../../api';
 import Logo from '../../ui/Logo';
 import ThemeToggle from '../../ui/ThemeToggle';
 import { SERVICE_LABEL, ago, mmss } from '../../services';
 
-const FINAL = ['completed', 'rejected', 'expired'];
-
 // the three steps the customer sees
 function Steps({ status }) {
   const step = status === 'pending' ? 0 : status === 'approved' ? 1 : 2;
-  const labels = ['Submitted', 'Accepted', 'Completed'];
+  const labels = ['Sent', 'In progress', 'Served'];
+  const stopped = status === 'expired' || status === 'rejected';
   return (
     <ol className="mt-6 grid grid-cols-3 gap-2">
       {labels.map((label, i) => {
-        const done = i <= step && !(status === 'rejected' && i > 0);
+        const done = i <= step && !(stopped && i > 0) && !(status === 'expired' && i === 2);
         return (
           <li key={label} className="text-center">
             <div className={'mx-auto grid h-9 w-9 place-items-center rounded-full text-sm font-bold transition ' + (done ? 'bg-accent text-on-accent' : 'border border-line bg-card text-muted')}>
@@ -34,6 +33,7 @@ export default function Track() {
   const { state } = useLocation();
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
   const [missing, setMissing] = useState(false);
   const [skew, setSkew] = useState(0);
   const [now, setNow] = useState(Date.now());
@@ -63,13 +63,15 @@ export default function Track() {
     };
   }, [load]);
 
-  async function act(path) {
+  async function sendAgain() {
     setBusy(true);
+    setNotice('');
     try {
-      await api(`/public/track/${token}/${path}`, { method: 'POST' });
+      await api(`/public/track/${token}/raise`, { method: 'POST' });
+      setNotice('Your request was sent again. It is back at the top of the staff screen.');
       await load();
     } catch (e) {
-      setError(e.status === 429 ? `Please wait ${e.data?.retryAfterSeconds ?? 'a few'}s before raising it again.` : e.message);
+      setError(e.status === 429 ? `Please wait ${e.data?.retryAfterSeconds ?? 'a few'}s before sending it again.` : e.message);
     } finally {
       setBusy(false);
     }
@@ -107,15 +109,16 @@ export default function Track() {
 
   const r = data.request;
   const serverNow = now + skew;
-  const raiseIn = r.remindAvailableAt ? (Date.parse(r.remindAvailableAt) - serverNow) / 1000 : null;
+  const againIn = r.remindAvailableAt ? (Date.parse(r.remindAvailableAt) - serverNow) / 1000 : null;
   const qr = localStorage.getItem('attend.qr.' + token);
+  const open = r.status === 'pending' || r.status === 'approved';
 
   const view = {
     pending: [Clock, state?.fresh ? 'Your request has been sent!' : 'Your request is with the staff', 'Staff will assist you shortly.'],
     approved: [HandHelping, 'Staff accepted your request', 'Help is on the way.'],
-    completed: [CheckCheck, 'All done!', 'Thank you. Need anything else?'],
+    completed: [CheckCheck, 'Thank you! Need anything else?', 'Your request has been served.'],
+    expired: [XCircle, 'This request was closed', 'It was not marked as served, so it closed automatically. If you still need help, please request again.'],
     rejected: [XCircle, 'Request declined', r.rejectReason || 'The staff could not take this request. Please ask a team member.'],
-    expired: [XCircle, 'Request closed', 'This request was closed automatically.'],
   }[r.status] || [Clock, 'Request received', ''];
   const [Icon, title, text] = view;
   const bad = r.status === 'rejected' || r.status === 'expired';
@@ -139,31 +142,55 @@ export default function Track() {
         </p>
       </section>
 
-      {r.status === 'approved' && (
+      {/* "someone is on it": staff reassured the customer while they wait */}
+      {r.status === 'pending' && r.bellCount > 0 && (
+        <div className="rise mt-4 flex items-start gap-3 rounded-2xl border border-accent/40 bg-accent-soft p-4">
+          <BellRing size={22} className="mt-0.5 shrink-0 text-accent" />
+          <p className="text-sm font-bold leading-snug">Someone from the staff knows you are waiting and will be with you shortly. Thank you for your patience.</p>
+        </div>
+      )}
+      {r.status === 'pending' && r.bellCount === 0 && <p className="mt-4 text-center text-sm text-muted">Your request is on the staff screen right now.</p>}
+
+      {r.status === 'completed' && (
         <div className="mt-5 grid gap-3">
-          <button
-            onClick={() => act('complete')}
-            disabled={busy}
-            className="flex h-14 items-center justify-center gap-2 rounded-2xl bg-accent text-base font-extrabold text-on-accent transition active:scale-[0.98] disabled:opacity-60"
-          >
-            {busy ? <Loader2 className="animate-spin" size={20} /> : 'Mark as completed'}
-          </button>
-          <button
-            onClick={() => act('raise')}
-            disabled={busy || raiseIn > 0}
-            className="h-12 rounded-2xl border border-line bg-card text-sm font-bold text-muted transition enabled:text-ink enabled:hover:border-accent disabled:opacity-60"
-          >
-            {raiseIn > 0 ? `Nobody came? You can raise it again in ${mmss(raiseIn)}` : 'Nobody came? Raise it again'}
-          </button>
+          {data.reviewUrl && (
+            <a
+              href={data.reviewUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="flex h-14 items-center justify-center gap-2 rounded-2xl bg-accent text-base font-extrabold text-on-accent transition active:scale-[0.98]"
+            >
+              <Star size={19} /> Rate us on Google
+            </a>
+          )}
+          {qr && (
+            <Link to={`/t/${qr}`} className="flex h-14 items-center justify-center rounded-2xl border border-line bg-card text-base font-extrabold">
+              Request something else
+            </Link>
+          )}
         </div>
       )}
 
-      {FINAL.includes(r.status) && qr && (
+      {r.status === 'expired' && qr && (
         <Link to={`/t/${qr}`} className="mt-5 flex h-14 items-center justify-center rounded-2xl bg-accent text-base font-extrabold text-on-accent">
-          Request something else
+          Request again
         </Link>
       )}
 
+      {open && (
+        <div className="mt-5">
+          <button
+            onClick={sendAgain}
+            disabled={busy || againIn > 0}
+            className="h-12 w-full rounded-2xl border border-line bg-card text-sm font-bold text-muted transition enabled:text-ink enabled:hover:border-accent disabled:opacity-60"
+          >
+            {busy ? 'Sending…' : againIn > 0 ? `Still waiting? You can send it again in ${mmss(againIn)}` : 'Still waiting? Send your request again'}
+          </button>
+          <p className="mt-2 text-center text-xs text-muted">If nobody comes, send it again and it goes back to the top of the staff screen.</p>
+        </div>
+      )}
+
+      {notice && <p className="mt-4 rounded-xl bg-accent-soft p-3 text-center text-sm font-bold text-accent">{notice}</p>}
       {error && <p className="mt-4 rounded-xl bg-warn-soft p-3 text-center text-sm font-semibold text-warn">{error}</p>}
       <p className="mt-6 text-center text-xs text-muted">Keep this page. You can come back to it any time to see the status.</p>
     </>,

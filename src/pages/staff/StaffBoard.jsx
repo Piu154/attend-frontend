@@ -1,13 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Bell, BellOff, CheckCheck, Clock, LogOut, Search, Wifi, WifiOff } from 'lucide-react';
+import { Bell, BellOff, BellRing, CheckCheck, Clock, LogOut, Search, UserRound, Wifi, WifiOff } from 'lucide-react';
 import { useAuth } from '../../auth';
 import Logo from '../../ui/Logo';
 import ThemeToggle from '../../ui/ThemeToggle';
-import { SERVICE_LABEL, ago, clock } from '../../services';
+import { SERVICE_LABEL, ago, clock, mmss } from '../../services';
 
-const REASONS = ['Not available right now', 'Please ask at the counter', 'Duplicate request'];
-const TABS = [['all', 'All'], ['new', 'New'], ['handled', 'Being handled'], ['done', 'Completed']];
-const DONE_LABEL = { completed: 'Completed', rejected: 'Declined', expired: 'Expired' };
+const TABS = [['all', 'All'], ['new', 'New'], ['handled', 'In progress'], ['done', 'Done']];
+const DONE_LABEL = { completed: 'Served', expired: 'Auto-closed', rejected: 'Declined' };
+const STAFF_LABELS = Array.from({ length: 8 }, (_, i) => `Staff ${i + 1}`);
+const CHIME_EVERY_MS = 20000; // the chime repeats until every waiting request is accepted
+
+const sameDay = (iso) => new Date(iso).toDateString() === new Date().toDateString();
 
 export default function StaffBoard() {
   const { request, logout, branch, restaurant } = useAuth();
@@ -19,11 +22,10 @@ export default function StaffBoard() {
   const [now, setNow] = useState(Date.now());
   const [online, setOnline] = useState(true);
   const [sound, setSound] = useState(() => localStorage.getItem('attend.sound') === 'on');
-  const [declining, setDeclining] = useState(null);
+  const [me, setMe] = useState(() => localStorage.getItem('attend.staffLabel') || 'Staff 1');
   const [notice, setNotice] = useState('');
   const seen = useRef(null);
   const soundOn = useRef(sound);
-  const overdueAfter = useRef(300);
 
   useEffect(() => {
     soundOn.current = sound;
@@ -33,15 +35,17 @@ export default function StaffBoard() {
     if (!soundOn.current) return;
     try {
       const ctx = new (window.AudioContext || window.webkitAudioContext)();
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.frequency.value = 880;
-      gain.gain.value = 0.08;
-      osc.start();
-      osc.stop(ctx.currentTime + 0.2);
-      setTimeout(() => ctx.close(), 400);
+      [0, 0.22].forEach((delay) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.frequency.value = delay ? 1040 : 820;
+        gain.gain.value = 0.09;
+        osc.start(ctx.currentTime + delay);
+        osc.stop(ctx.currentTime + delay + 0.18);
+      });
+      setTimeout(() => ctx.close(), 800);
     } catch {
       /* sound is optional, the screen always shows new requests */
     }
@@ -51,12 +55,12 @@ export default function StaffBoard() {
     try {
       const [q, h] = await Promise.all([request('/requests'), request('/requests/history')]);
       setSkew(Date.parse(q.serverTime) - Date.now());
-      overdueAfter.current = q.overdueAfterSeconds || 300;
       setQueue(q);
       setHistory(h);
       setOnline(true);
       const ids = new Set(q.needsAction.map((r) => r.id));
-      if (seen.current && [...ids].some((id) => !seen.current.has(id))) beep(); // a new request arrived
+      // another request arrived while some were already waiting (the repeating chime covers the first one)
+      if (seen.current && seen.current.size > 0 && [...ids].some((id) => !seen.current.has(id))) beep();
       seen.current = ids;
     } catch (e) {
       if (e.status !== 401) setOnline(false);
@@ -74,6 +78,15 @@ export default function StaffBoard() {
     };
   }, [load]);
 
+  // a continuous chime while ANY request is still waiting for someone to accept it
+  const waiting = queue.needsAction.length > 0;
+  useEffect(() => {
+    if (!sound || !waiting) return;
+    beep();
+    const t = setInterval(beep, CHIME_EVERY_MS);
+    return () => clearInterval(t);
+  }, [sound, waiting, beep]);
+
   useEffect(() => {
     const n = queue.needsAction.length;
     document.title = (n ? `(${n}) ` : '') + 'ATTEND Staff';
@@ -85,14 +98,24 @@ export default function StaffBoard() {
     localStorage.setItem('attend.sound', next ? 'on' : 'off');
   }
 
+  function pickMe(value) {
+    if (value === '__custom') {
+      const name = window.prompt('Your name or number (up to 30 characters)', '');
+      if (!name || !name.trim()) return;
+      value = name.trim().slice(0, 30);
+    }
+    localStorage.setItem('attend.staffLabel', value);
+    setMe(value);
+  }
+
   async function act(id, action, body) {
     setNotice('');
     try {
       await request(`/requests/${id}/${action}`, { method: 'PATCH', body });
-      setDeclining(null);
     } catch (e) {
-      // two people tapped at the same moment: the first one won
+      // two people tapped at the same moment, or the customer sent it again: the first one won
       if (e.status === 409 || e.status === 404) setNotice('Someone already handled this request.');
+      else if (e.status === 429) setNotice(`Please wait ${e.data?.retryAfterSeconds ?? 'a moment'}s before telling the customer again.`);
       else setNotice(e.message);
     }
     load();
@@ -104,15 +127,17 @@ export default function StaffBoard() {
     ...queue.inProgress.map((r) => ({ ...r, group: 'handled' })),
     ...history.map((r) => ({ ...r, group: 'done' })),
   ];
+  const servedToday = history.filter((r) => r.status === 'completed' && r.closedAt && sameDay(r.closedAt)).length;
   const counts = { all: all.length, new: queue.needsAction.length, handled: queue.inProgress.length, done: history.length };
   const term = search.trim().toLowerCase();
   const shown = all.filter((r) => (tab === 'all' || r.group === tab) && (!term || String(r.table.number).toLowerCase().includes(term)));
   const overdueCount = queue.needsAction.filter((r) => r.overdue).length;
+  const labels = STAFF_LABELS.includes(me) ? STAFF_LABELS : [...STAFF_LABELS, me];
 
   return (
     <div className="min-h-screen">
       <header className="sticky top-0 z-10 border-b border-line bg-card/90 backdrop-blur">
-        <div className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-4 gap-y-2 px-5 py-3">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-3 gap-y-2 px-5 py-3">
           <Logo size={28} />
           <div className="min-w-0 flex-1">
             <p className="truncate text-sm font-extrabold">
@@ -124,11 +149,23 @@ export default function StaffBoard() {
             {online ? <Wifi size={14} /> : <WifiOff size={14} />}
             {online ? 'Live' : 'Offline'}
           </span>
+          <label className="flex items-center gap-1.5 rounded-full border border-line bg-card py-1 pl-3 pr-1 text-xs font-bold text-muted">
+            <UserRound size={14} /> You are
+            <select value={me} onChange={(e) => pickMe(e.target.value)} className="rounded-full bg-bg px-2 py-1.5 text-xs font-extrabold text-ink outline-none">
+              {labels.map((l) => (
+                <option key={l} value={l}>
+                  {l}
+                </option>
+              ))}
+              <option value="__custom">Other name…</option>
+            </select>
+          </label>
           <span className="hidden text-sm font-bold tabular-nums text-muted sm:block">{new Date(now).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</span>
           <button
             onClick={toggleSound}
             aria-pressed={sound}
-            aria-label={sound ? 'Mute new request sound' : 'Turn on new request sound'}
+            aria-label={sound ? 'Mute the chime' : 'Turn on the chime'}
+            title={sound ? 'Chime on: repeats until a request is accepted' : 'Tap to turn the chime on'}
             className={'grid h-10 w-10 place-items-center rounded-full border border-line ' + (sound ? 'bg-accent-soft text-accent' : 'bg-card text-muted')}
           >
             {sound ? <Bell size={18} /> : <BellOff size={18} />}
@@ -141,6 +178,11 @@ export default function StaffBoard() {
       </header>
 
       <main className="mx-auto max-w-6xl px-5 py-6">
+        {!sound && waiting && (
+          <button onClick={toggleSound} className="mb-4 w-full rounded-2xl bg-warn-soft p-3 text-center text-sm font-bold text-warn">
+            The chime is off. Tap here to turn it on so you never miss a request.
+          </button>
+        )}
         {!online && (
           <p role="alert" className="mb-4 rounded-2xl bg-danger-soft p-3 text-center text-sm font-bold text-danger">
             Connection lost. New requests may be missing. Reconnecting…
@@ -153,7 +195,16 @@ export default function StaffBoard() {
         )}
         {notice && <p className="mb-4 rounded-2xl bg-warn-soft p-3 text-center text-sm font-bold text-warn">{notice}</p>}
 
-        <div className="flex flex-wrap items-center gap-3">
+        <section className="grid grid-cols-3 gap-3">
+          {[['New', counts.new, 'text-accent'], ['In progress', counts.handled, ''], ['Served today', servedToday, 'text-ok']].map(([label, value, tone]) => (
+            <div key={label} className="rounded-2xl border border-line bg-card p-4">
+              <p className={'text-3xl font-extrabold tracking-tight ' + tone}>{String(value).padStart(2, '0')}</p>
+              <p className="text-xs font-bold text-muted">{label}</p>
+            </div>
+          ))}
+        </section>
+
+        <div className="mt-5 flex flex-wrap items-center gap-3">
           <div className="flex flex-wrap gap-2">
             {TABS.map(([key, label]) => (
               <button
@@ -189,6 +240,7 @@ export default function StaffBoard() {
             const fresh = r.group === 'new' && serverNow - Date.parse(r.createdAt) < 60000;
             const tone =
               r.group === 'done' ? 'border-line opacity-75' : r.overdue ? 'border-danger bg-danger-soft' : r.group === 'handled' ? 'border-accent/50 bg-accent-soft/40' : 'border-line';
+            const bellIn = r.bellAvailableAt ? (Date.parse(r.bellAvailableAt) - serverNow) / 1000 : null;
             return (
               <article key={r.id} className={'rise rounded-3xl border bg-card p-5 shadow-sm ' + tone + (fresh ? ' ring-2 ring-accent' : '')}>
                 <div className="flex items-start justify-between gap-3">
@@ -199,10 +251,10 @@ export default function StaffBoard() {
                   <span
                     className={
                       'rounded-full px-3 py-1 text-xs font-extrabold uppercase tracking-wide ' +
-                      (r.group === 'new' ? (r.overdue ? 'bg-danger text-white' : 'bg-accent text-on-accent') : r.group === 'handled' ? 'bg-ok-soft text-ok' : 'bg-line text-muted')
+                      (r.group === 'new' ? (r.overdue ? 'bg-danger text-white' : 'bg-accent text-on-accent') : r.group === 'handled' ? 'bg-ok-soft text-ok' : r.status === 'completed' ? 'bg-ok-soft text-ok' : 'bg-line text-muted')
                     }
                   >
-                    {r.group === 'new' ? (r.overdue ? 'Overdue' : r.reminders ? 'Raised again' : 'New') : r.group === 'handled' ? 'Being handled' : DONE_LABEL[r.status]}
+                    {r.group === 'new' ? (r.overdue ? 'Overdue' : r.reminders ? 'Sent again' : 'New') : r.group === 'handled' ? 'In progress' : DONE_LABEL[r.status]}
                   </span>
                 </div>
 
@@ -211,35 +263,33 @@ export default function StaffBoard() {
                 <p className="mt-3 flex items-center gap-1.5 text-sm text-muted">
                   <Clock size={14} /> Received {ago(r.createdAt, serverNow)} · {clock(r.createdAt)}
                 </p>
-                {r.acceptedBy && r.group !== 'new' && <p className="mt-1 text-sm text-muted">Accepted by {r.acceptedBy}</p>}
-                {r.rejectReason && <p className="mt-1 text-sm text-muted">Reason: {r.rejectReason}</p>}
+                {r.acceptedBy && r.group !== 'new' && (
+                  <p className="mt-1 text-sm text-muted">
+                    Accepted by {r.acceptedBy}
+                    {r.servedBy ? ` · served by ${r.servedBy}` : ''}
+                  </p>
+                )}
 
-                {r.group === 'new' &&
-                  (declining === r.id ? (
-                    <div className="mt-4 flex flex-wrap gap-2">
-                      {REASONS.map((why) => (
-                        <button key={why} onClick={() => act(r.id, 'reject', { reason: why })} className="rounded-full border border-line bg-card px-3 py-2 text-xs font-bold hover:border-danger">
-                          {why}
-                        </button>
-                      ))}
-                      <button onClick={() => setDeclining(null)} className="px-2 text-xs font-bold text-muted">
-                        Back
-                      </button>
-                    </div>
-                  ) : (
-                    <div className="mt-4 flex gap-2">
-                      <button onClick={() => act(r.id, 'approve')} className="h-12 flex-1 rounded-2xl bg-accent font-extrabold text-on-accent transition active:scale-[0.98]">
-                        Accept request
-                      </button>
-                      <button onClick={() => setDeclining(r.id)} className="h-12 rounded-2xl border border-line px-4 text-sm font-bold text-muted hover:text-ink">
-                        Decline
-                      </button>
-                    </div>
-                  ))}
+                {r.group === 'new' && (
+                  <div className="mt-4 grid gap-2">
+                    <button onClick={() => act(r.id, 'approve', { staff: me })} className="h-12 w-full rounded-2xl bg-accent font-extrabold text-on-accent transition active:scale-[0.98]">
+                      Accept / Start
+                    </button>
+                    <button
+                      onClick={() => act(r.id, 'bell')}
+                      disabled={r.bellCount >= 2 || bellIn > 0}
+                      className="flex h-11 w-full items-center justify-center gap-2 rounded-2xl border border-line text-sm font-bold text-ink transition enabled:hover:border-accent disabled:text-muted disabled:opacity-70"
+                    >
+                      <BellRing size={16} />
+                      {r.bellCount >= 2 ? 'Customer has been reassured twice' : bellIn > 0 ? `Tell customer we’re coming · ${mmss(bellIn)}` : 'Tell customer we’re coming'}
+                    </button>
+                    {r.bellCount > 0 && <p className="text-center text-xs text-muted">The customer was told someone is on the way ({r.bellCount} of 2).</p>}
+                  </div>
+                )}
 
                 {r.group === 'handled' && (
-                  <button onClick={() => act(r.id, 'close')} className="mt-4 h-12 w-full rounded-2xl bg-ink font-extrabold text-bg transition active:scale-[0.98]">
-                    Mark completed
+                  <button onClick={() => act(r.id, 'serve', { staff: me })} className="mt-4 h-12 w-full rounded-2xl bg-ink font-extrabold text-bg transition active:scale-[0.98]">
+                    Mark served
                   </button>
                 )}
               </article>

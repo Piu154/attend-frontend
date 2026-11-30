@@ -1,26 +1,23 @@
 import { useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import { BellRing, BookOpen, ChevronLeft, Loader2, MessageCircle, QrCode, Receipt } from 'lucide-react';
+import { BookOpen, Check, GlassWater, Loader2, MapPin, MessageCircle, QrCode, Receipt, Send, UtensilsCrossed } from 'lucide-react';
 import { api } from '../../api';
 import Logo from '../../ui/Logo';
 import ThemeToggle from '../../ui/ThemeToggle';
 import { SERVICE_LABEL } from '../../services';
 
-// icon, short hint, and the question asked before sending
+// icon and one-line hint for each of the five services
 const META = {
-  bill: [Receipt, 'Ask for your bill', 'Would you like to request your bill?'],
-  menu: [BookOpen, 'See the menu', 'Would you like to request the menu?'],
-  staff: [BellRing, 'Get someone’s attention', 'Would you like to call a staff member?'],
-  other: [MessageCircle, 'Something else', 'Would you like to ask for other assistance?'],
+  bill: [Receipt, 'Ask for your bill'],
+  menu: [BookOpen, 'Ask for a physical menu'],
+  order: [UtensilsCrossed, 'Help with ordering'],
+  supplies: [GlassWater, 'Water, tissues, cutlery, plates'],
+  other: [MessageCircle, 'Anything else you need'],
 };
 
-function Shell({ children }) {
+function Page({ children }) {
   return (
-    <div className="mx-auto flex min-h-screen max-w-md flex-col px-5 pb-10 pt-5">
-      <div className="mb-8 flex items-center justify-between">
-        <Logo size={26} />
-        <ThemeToggle />
-      </div>
+    <div className="mx-auto flex min-h-screen max-w-md flex-col px-4 pb-10 pt-4">
       {children}
     </div>
   );
@@ -81,88 +78,100 @@ export default function Scan() {
 
   if (phase === 'loading') {
     return (
-      <Shell>
+      <Page>
         <div className="grid flex-1 place-items-center text-muted">
           <Loader2 className="animate-spin" />
         </div>
-      </Shell>
+      </Page>
     );
   }
 
   if (phase !== 'ready') {
     return (
-      <Shell>
-        <div className="rise mt-10 rounded-3xl border border-line bg-card p-8 text-center">
+      <Page>
+        <div className="mb-6 flex items-center justify-between px-1 pt-1">
+          <Logo size={26} />
+          <ThemeToggle />
+        </div>
+        <div className="rise mt-6 rounded-3xl border border-line bg-card p-8 text-center">
           <div className="mx-auto mb-5 grid h-14 w-14 place-items-center rounded-2xl bg-warn-soft text-warn">
             <QrCode />
           </div>
           <h1 className="text-xl font-extrabold">{phase === 'error' ? 'Something went wrong' : 'This table is currently unavailable'}</h1>
-          <p className="mt-2 text-muted">
-            {phase === 'error' ? 'Please check your connection and scan again.' : 'Please contact the staff for assistance.'}
-          </p>
+          <p className="mt-2 text-muted">{phase === 'error' ? 'Please check your connection and scan again.' : 'Please contact the staff for assistance.'}</p>
         </div>
-      </Shell>
+      </Page>
     );
   }
 
   const services = info.services;
+  const chosen = services.find((s) => s.key === choice);
 
   return (
-    <Shell>
-      <header className="rise">
-        <p className="text-sm font-semibold text-muted">Welcome to</p>
-        <h1 className="mt-1 text-3xl font-extrabold tracking-tight">{info.restaurant.name}</h1>
-        <p className="mt-1 text-muted">{info.branch.name}</p>
-        <span className="mt-4 inline-flex rounded-full bg-accent-soft px-4 py-1.5 text-sm font-bold text-accent">Table {info.table.number}</span>
+    <Page>
+      {/* the welcome card */}
+      <header className="rise overflow-hidden rounded-3xl bg-[#1c2230] p-6 text-white">
+        <div className="flex items-center justify-between gap-3">
+          <Logo size={34} />
+          <div className="flex items-center gap-2">
+            <span className="rounded-full bg-emerald-400/15 px-3 py-1 text-xs font-bold text-emerald-300">Customer portal</span>
+            <ThemeToggle className="!border-white/15 !bg-white/5 !text-white/70" />
+          </div>
+        </div>
+        <h1 className="mt-6 text-3xl font-extrabold tracking-tight">Need a hand?</h1>
+        <p className="mt-2 text-sm leading-relaxed text-white/70">Request assistance without having to call out or wait to get someone’s attention.</p>
+        <p className="mt-5 inline-flex items-center gap-2 text-sm font-bold">
+          <MapPin size={16} className="text-accent" />
+          Table {info.table.number} · {info.restaurant.name}, {info.branch.name}
+        </p>
       </header>
 
-      {open && (
-        <div className="rise mt-8 rounded-3xl border border-accent/40 bg-accent-soft p-5">
+      {open ? (
+        <div className="rise mt-6 rounded-3xl border border-accent/40 bg-accent-soft p-5">
           <p className="font-extrabold">Your request is already with the staff</p>
           <p className="mt-1 text-sm text-muted">
             {SERVICE_LABEL[open.type]} · {open.status === 'approved' ? 'Staff accepted it and are on the way.' : 'Staff will assist you shortly.'}
           </p>
         </div>
-      )}
-
-      {!open && !choice && (
-        <section className="mt-8">
-          <h2 className="mb-3 text-sm font-bold uppercase tracking-wider text-muted">How can we help?</h2>
-          <div className="grid grid-cols-2 gap-3">
+      ) : (
+        <section className="mt-7 px-1">
+          <h2 className="font-extrabold">What do you need help with?</h2>
+          <div className="mt-3 grid grid-cols-2 gap-3" role="radiogroup" aria-label="What do you need help with?">
             {services.map((s, i) => {
-              const [Icon, hint] = META[s.key];
+              const [Icon, hint] = META[s.key] || META.other;
+              const on = choice === s.key;
               return (
                 <button
                   key={s.key}
+                  role="radio"
+                  aria-checked={on}
                   onClick={() => setChoice(s.key)}
-                  style={{ animationDelay: `${i * 50}ms` }}
-                  className="rise flex min-h-36 flex-col items-start justify-between rounded-3xl border border-line bg-card p-4 text-left shadow-sm transition active:scale-[0.97] hover:border-accent"
+                  style={{ animationDelay: `${i * 40}ms` }}
+                  className={
+                    'rise relative flex min-h-28 flex-col justify-between rounded-2xl border p-4 text-left transition active:scale-[0.97] ' +
+                    (i === services.length - 1 && services.length % 2 === 1 ? 'col-span-2 ' : '') +
+                    (on ? 'border-accent bg-accent-soft ring-1 ring-accent' : 'border-line bg-card hover:border-accent/60')
+                  }
                 >
-                  <span className="grid h-12 w-12 place-items-center rounded-2xl bg-accent-soft text-accent">
-                    <Icon size={24} />
+                  <span className={on ? 'text-accent' : 'text-muted'}>
+                    <Icon size={22} />
                   </span>
+                  {on && (
+                    <span className="absolute right-3.5 top-3.5 grid h-5 w-5 place-items-center rounded-full bg-accent text-on-accent">
+                      <Check size={13} strokeWidth={3} />
+                    </span>
+                  )}
                   <span>
-                    <span className="block text-base font-extrabold leading-tight">{s.label}</span>
+                    <span className="block font-extrabold leading-tight">{s.label}</span>
                     <span className="mt-0.5 block text-xs text-muted">{hint}</span>
                   </span>
                 </button>
               );
             })}
           </div>
-        </section>
-      )}
 
-      {!open && choice && (
-        <section className="rise mt-8 rounded-3xl border border-line bg-card p-6">
-          <button onClick={() => { setChoice(null); setError(''); }} className="-ml-1 mb-4 inline-flex items-center gap-1 text-sm font-semibold text-muted">
-            <ChevronLeft size={16} /> Go back
-          </button>
-          <h2 className="text-xl font-extrabold leading-snug">{META[choice][2]}</h2>
-          <p className="mt-1 text-sm text-muted">
-            For Table {info.table.number}, {info.branch.name}.
-          </p>
-          <label className="mt-5 block text-sm font-bold" htmlFor="note">
-            Add a note <span className="font-medium text-muted">(optional)</span>
+          <label className="mt-6 block text-sm font-bold" htmlFor="note">
+            Additional details <span className="font-medium text-muted">(optional)</span>
           </label>
           <textarea
             id="note"
@@ -170,19 +179,32 @@ export default function Scan() {
             onChange={(e) => setNote(e.target.value)}
             maxLength={300}
             rows={3}
-            placeholder={choice === 'other' ? 'Tell us what you need' : 'For example: split the bill in two'}
-            className="mt-2 w-full resize-none rounded-2xl border border-line bg-bg p-3 text-sm outline-none focus:border-accent"
+            placeholder="Tell us a little more…"
+            className="mt-2 w-full resize-none rounded-2xl border border-line bg-card p-3 text-sm outline-none focus:border-accent"
           />
+
           {error && <p className="mt-3 rounded-xl bg-danger-soft p-3 text-sm font-semibold text-danger">{error}</p>}
+          {chosen && (
+            <p className="mt-4 text-center text-sm text-muted">
+              You are requesting <b className="text-ink">{chosen.label}</b> for Table {info.table.number}.
+            </p>
+          )}
           <button
             onClick={send}
-            disabled={busy}
-            className="mt-5 flex h-14 w-full items-center justify-center gap-2 rounded-2xl bg-accent text-base font-extrabold text-on-accent transition active:scale-[0.98] disabled:opacity-60"
+            disabled={busy || !choice}
+            className="mt-3 flex h-14 w-full items-center justify-center gap-2 rounded-2xl bg-accent text-base font-extrabold text-on-accent transition active:scale-[0.98] disabled:opacity-50"
           >
-            {busy ? <Loader2 className="animate-spin" size={20} /> : 'Confirm request'}
+            {busy ? (
+              <Loader2 className="animate-spin" size={20} />
+            ) : (
+              <>
+                <Send size={18} /> {choice ? 'Confirm request' : 'Choose what you need'}
+              </>
+            )}
           </button>
+          <p className="mt-4 text-center text-xs text-muted">No app installation required · Free to request</p>
         </section>
       )}
-    </Shell>
+    </Page>
   );
 }

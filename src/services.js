@@ -1,9 +1,10 @@
 export const SERVICE_LABEL = {
   bill: 'Request Bill',
   menu: 'Request Menu',
-  staff: 'Call Staff',
+  order: 'Place an Order',
+  supplies: 'Request Supplies',
   other: 'Other Assistance',
-  supplies: 'Water / Supplies', // old requests
+  staff: 'Call Staff', // old requests
 };
 
 export const clock = (iso) => new Date(iso).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
