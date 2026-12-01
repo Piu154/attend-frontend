@@ -140,6 +140,16 @@ export default function Track() {
         <p className="mt-6 text-sm text-muted">
           {SERVICE_LABEL[r.type]} · sent {ago(r.createdAt, serverNow)}
         </p>
+        {r.details && (
+  <div className="mt-4 rounded-2xl bg-bg p-4 text-left">
+    <p className="text-xs font-bold uppercase tracking-wider text-muted">
+      Your request details
+    </p>
+    <p className="mt-2 text-sm font-semibold text-ink">
+      {r.details}
+    </p>
+  </div>
+)}
       </section>
 
       {/* "someone is on it": staff reassured the customer while they wait */}
