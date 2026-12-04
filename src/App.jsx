@@ -4,7 +4,7 @@ import Scan from './pages/customer/Scan';
 import Track from './pages/customer/Track';
 import StaffLogin from './pages/staff/StaffLogin';
 import StaffBoard from './pages/staff/StaffBoard';
-
+import SetupAccount from "./pages/staff/SetupAccount";
 // Only lets staff in when they are signed in, otherwise sends them to the staff login
 function Protected({ children }) {
   const { token } = useAuth();
@@ -19,6 +19,7 @@ export default function App() {
       <Route path="/track/:token" element={<Track />} />
       {/* staff */}
       <Route path="/staff/login" element={<StaffLogin />} />
+         <Route path="/setup-account/:token" element={<SetupAccount />} />
       <Route
         path="/staff"
         element={
